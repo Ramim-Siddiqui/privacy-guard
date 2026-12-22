@@ -1,12 +1,23 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import logging
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from privacy_guard.utils.paths import get_config_path
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_CAMERA_BACKENDS = ("auto", "dshow", "msmf")
+SUPPORTED_PRIVACY_ACTIONS = ("show_desktop",)
+
+# Settings that were renamed. Old configuration files keep working.
+_RENAMED_SETTINGS = {
+    ("application", "start_minimized"): "start_monitoring_on_launch",
+}
 
 
 @dataclass(slots=True)
@@ -45,16 +56,10 @@ class CameraSettings:
                 "camera.reconnect_attempts cannot be negative."
             )
 
-        supported_backends = {
-            "auto",
-            "dshow",
-            "msmf",
-        }
-
-        if self.backend.lower() not in supported_backends:
+        if self.backend.lower() not in SUPPORTED_CAMERA_BACKENDS:
             raise ValueError(
                 "camera.backend must be one of: "
-                "auto, dshow, msmf."
+                f"{', '.join(SUPPORTED_CAMERA_BACKENDS)}."
             )
 
 
@@ -181,20 +186,23 @@ class PrivacySettings:
     play_sound: bool = False
 
     def validate(self) -> None:
-        supported_actions = {"show_desktop"}
         action = self.action.lower().strip()
 
-        if action not in supported_actions:
+        if action not in SUPPORTED_PRIVACY_ACTIONS:
             raise ValueError(
-                "privacy.action must currently be 'show_desktop'."
+                "privacy.action must be one of: "
+                f"{', '.join(SUPPORTED_PRIVACY_ACTIONS)}."
             )
 
 
 @dataclass(slots=True)
 class ApplicationSettings:
-    start_minimized: bool = True
+    start_monitoring_on_launch: bool = True
     start_with_windows: bool = False
     logging_enabled: bool = True
+
+    def validate(self) -> None:
+        """All application options are booleans checked on load."""
 
 
 @dataclass(slots=True)
@@ -224,6 +232,21 @@ class Settings:
         self.tracking.validate()
         self.intrusion.validate()
         self.privacy.validate()
+        self.application.validate()
+
+    def to_dict(self) -> dict[str, dict[str, Any]]:
+        """Return the settings as plain data, in YAML file order."""
+        return asdict(self)
+
+
+_SECTION_TYPES: dict[str, type] = {
+    "camera": CameraSettings,
+    "detection": DetectionSettings,
+    "tracking": TrackingSettings,
+    "intrusion": IntrusionSettings,
+    "privacy": PrivacySettings,
+    "application": ApplicationSettings,
+}
 
 
 def _get_section(
@@ -241,7 +264,130 @@ def _get_section(
             "must be a mapping."
         )
 
-    return section
+    return dict(section)
+
+
+def _coerce_value(
+    value: Any,
+    expected: Any,
+    key: str,
+) -> Any:
+    """
+    Check one YAML value against the type of its default.
+
+    Integers are accepted where a decimal number is expected, so
+    `cooldown_seconds: 5` works as well as `cooldown_seconds: 5.0`.
+    """
+    if isinstance(expected, bool):
+        if isinstance(value, bool):
+            return value
+
+        raise ValueError(
+            f"{key} must be true or false (got {value!r})."
+        )
+
+    if isinstance(expected, int):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+
+        raise ValueError(
+            f"{key} must be a whole number (got {value!r})."
+        )
+
+    if isinstance(expected, float):
+        if isinstance(value, (int, float)) and not isinstance(
+            value, bool
+        ):
+            return float(value)
+
+        raise ValueError(
+            f"{key} must be a number (got {value!r})."
+        )
+
+    if isinstance(expected, str):
+        if isinstance(value, str):
+            return value
+
+        raise ValueError(
+            f"{key} must be text (got {value!r})."
+        )
+
+    return value
+
+
+def _build_section(
+    config_data: dict[str, Any],
+    section_name: str,
+) -> Any:
+    section_type = _SECTION_TYPES[section_name]
+    raw_section = _get_section(config_data, section_name)
+
+    for (section, old_name), new_name in _RENAMED_SETTINGS.items():
+        if section == section_name and old_name in raw_section:
+            value = raw_section.pop(old_name)
+            raw_section.setdefault(new_name, value)
+            logger.info(
+                "Setting %s.%s was renamed to %s.%s.",
+                section,
+                old_name,
+                section,
+                new_name,
+            )
+
+    defaults = section_type()
+    known_names = [item.name for item in fields(section_type)]
+
+    unknown_names = sorted(
+        str(name) for name in raw_section if name not in known_names
+    )
+
+    if unknown_names:
+        raise ValueError(
+            f"Unknown setting(s) in '{section_name}': "
+            f"{', '.join(unknown_names)}."
+        )
+
+    values = {
+        name: _coerce_value(
+            value=value,
+            expected=getattr(defaults, name),
+            key=f"{section_name}.{name}",
+        )
+        for name, value in raw_section.items()
+    }
+
+    return section_type(**values)
+
+
+def settings_from_dict(
+    config_data: dict[str, Any],
+) -> Settings:
+    """Build and validate settings from parsed YAML data."""
+    if not isinstance(config_data, dict):
+        raise ValueError(
+            "The configuration file must contain a "
+            "top-level mapping."
+        )
+
+    unknown_sections = sorted(
+        str(name) for name in config_data if name not in _SECTION_TYPES
+    )
+
+    if unknown_sections:
+        raise ValueError(
+            "Unknown configuration section(s): "
+            f"{', '.join(unknown_sections)}."
+        )
+
+    settings = Settings(
+        **{
+            name: _build_section(config_data, name)
+            for name in _SECTION_TYPES
+        }
+    )
+
+    settings.validate()
+    return settings
 
 
 def load_settings(
@@ -255,17 +401,33 @@ def load_settings(
     1. PRIVACY_GUARD_CONFIG
     2. The user's Privacy Guard configuration
     3. The bundled config/settings.yaml file
+
+    When none of those files exist, the built-in defaults are used. An
+    explicit config_path must exist.
     """
+    explicit_path = config_path is not None
+
     path = (
         Path(config_path).expanduser().resolve()
-        if config_path is not None
+        if explicit_path
         else get_config_path()
     )
 
     if not path.exists():
-        raise FileNotFoundError(
-            f"Configuration file was not found: {path}"
+        if explicit_path:
+            raise FileNotFoundError(
+                f"Configuration file was not found: {path}"
+            )
+
+        logger.info(
+            "No configuration file was found at %s. "
+            "Using built-in defaults.",
+            path,
         )
+
+        settings = Settings()
+        settings.validate()
+        return settings
 
     if not path.is_file():
         raise ValueError(
@@ -289,38 +451,51 @@ def load_settings(
             f"Could not read configuration file {path}: {exc}"
         ) from exc
 
-    if not isinstance(raw_config, dict):
-        raise ValueError(
-            "The configuration file must contain a "
-            "top-level mapping."
-        )
+    try:
+        return settings_from_dict(raw_config)
+
+    except ValueError as exc:
+        raise ValueError(f"{exc} (file: {path})") from exc
+
+
+def save_settings(
+    settings: Settings,
+    destination: str | Path,
+) -> Path:
+    """
+    Validate settings and write them to a YAML file.
+
+    The file is written to a temporary name first and then moved into
+    place, so a crash never leaves a half-written configuration.
+    """
+    settings.validate()
+
+    destination_path = Path(destination).expanduser().resolve()
+    destination_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    temporary_path = destination_path.with_suffix(
+        destination_path.suffix + ".tmp"
+    )
 
     try:
-        settings = Settings(
-            camera=CameraSettings(
-                **_get_section(raw_config, "camera")
-            ),
-            detection=DetectionSettings(
-                **_get_section(raw_config, "detection")
-            ),
-            tracking=TrackingSettings(
-                **_get_section(raw_config, "tracking")
-            ),
-            intrusion=IntrusionSettings(
-                **_get_section(raw_config, "intrusion")
-            ),
-            privacy=PrivacySettings(
-                **_get_section(raw_config, "privacy")
-            ),
-            application=ApplicationSettings(
-                **_get_section(raw_config, "application")
-            ),
-        )
+        with temporary_path.open(
+            "w",
+            encoding="utf-8",
+        ) as config_file:
+            yaml.safe_dump(
+                settings.to_dict(),
+                config_file,
+                sort_keys=False,
+                allow_unicode=True,
+            )
 
-    except TypeError as exc:
-        raise ValueError(
-            f"Unknown or invalid configuration setting: {exc}"
-        ) from exc
+        temporary_path.replace(destination_path)
 
-    settings.validate()
-    return settings
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+    return destination_path

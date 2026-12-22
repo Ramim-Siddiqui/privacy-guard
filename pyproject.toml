@@ -1,21 +1,54 @@
 [build-system]
-requires = ["setuptools>=69.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "privacy-guard"
-version = "0.1.0"
-description = "Camera-based automatic desktop privacy application"
+version = "1.0.0"
+description = "Windows tray app that hides your screen when someone else appears behind you on the webcam"
+readme = "README.md"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
+authors = [{ name = "Ramim Ali Siddiqui" }]
 requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Environment :: Win32 (MS Windows)",
+    "Topic :: Security",
+]
 dependencies = [
     "numpy>=2.0.0",
     "opencv-python>=4.10.0",
     "PyYAML>=6.0.2",
     "ultralytics>=8.3.0",
-    "streamlit>=1.37.0",
     "PySide6>=6.7.0",
     "pywin32>=306; platform_system == 'Windows'",
 ]
 
+[project.optional-dependencies]
+preview = ["streamlit>=1.50.0"]
+build = ["pyinstaller>=6.0.0"]
+dev = ["pytest>=8.0.0", "ruff>=0.6.0"]
+
+[project.gui-scripts]
+privacy-guard = "privacy_guard.main:main"
+
+[project.urls]
+Repository = "https://github.com/Ramim-Siddiqui/privacy-guard"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]

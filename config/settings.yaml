@@ -34,6 +34,6 @@ privacy:
   play_sound: false
 
 application:
-  start_minimized: true
+  start_monitoring_on_launch: true
   start_with_windows: false
   logging_enabled: true

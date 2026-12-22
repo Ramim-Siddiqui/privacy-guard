@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-
 import threading
 from dataclasses import dataclass
 
@@ -23,6 +22,7 @@ from privacy_guard.monitoring import (
     MonitoringStatus,
 )
 from privacy_guard.utils import setup_logging
+
 logger = logging.getLogger(__name__)
 
 @dataclass(slots=True, frozen=True)

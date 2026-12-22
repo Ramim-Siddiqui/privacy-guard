@@ -5,21 +5,47 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
 
 from privacy_guard.camera.camera_manager import CameraFrame
 from privacy_guard.configuration.settings import DetectionSettings
+
+if TYPE_CHECKING:
+    from ultralytics import YOLO
+
 from privacy_guard.utils.paths import (
     get_bundle_directory,
     get_model_path,
 )
 
-
 logger = logging.getLogger(__name__)
+
+
+def _disable_ultralytics_analytics() -> None:
+    """
+    Stop Ultralytics from sending anonymous usage analytics.
+
+    By default Ultralytics reports each prediction run (library versions,
+    CPU, model name) to Google Analytics. A privacy tool should not talk
+    to the internet while it watches the camera, so analytics are turned
+    off for this process only. The user's global Ultralytics settings
+    are left unchanged.
+    """
+    try:
+        from ultralytics.utils import events
+
+        events.events.enabled = False
+
+    except Exception:
+        # A future Ultralytics release may move this. Detection must
+        # still work, so only log it.
+        logger.warning(
+            "Could not switch off Ultralytics usage analytics.",
+            exc_info=True,
+        )
 
 
 class PersonDetectorError(RuntimeError):
@@ -147,8 +173,9 @@ class PersonDetector:
     """
     Detect people in camera frames using an Ultralytics YOLO model.
 
-    The model is loaded once when this class is created. Only detections
-    matching `person_class_id` are returned.
+    The model is loaded on first use, or explicitly with `load()`, so
+    that creating a detector never blocks the user interface. Only
+    detections matching `person_class_id` are returned.
     """
 
     def __init__(self, settings: DetectionSettings) -> None:
@@ -157,13 +184,22 @@ class PersonDetector:
         self._model: YOLO | None = None
         self._lock = threading.Lock()
 
-        self._load_model()
-
     @property
     def is_loaded(self) -> bool:
         return self._model is not None
 
-    def _load_model(self) -> None:
+    def load(self) -> None:
+        """
+        Load the YOLO model if it is not loaded yet.
+
+        The first run downloads official weights such as yolo11n.pt into
+        the user's model folder, so this can take a few seconds.
+        """
+        with self._lock:
+            if self._model is None:
+                self._model = self._load_model()
+
+    def _load_model(self) -> YOLO:
         model_source = self._resolve_model_source(
             self.settings.model
         )
@@ -174,12 +210,20 @@ class PersonDetector:
                 model_source,
             )
 
-            self._model = YOLO(model_source)
+            # Imported here because Ultralytics pulls in PyTorch, which
+            # takes seconds to import.
+            from ultralytics import YOLO
+
+            _disable_ultralytics_analytics()
+
+            model = YOLO(model_source)
 
             logger.info(
                 "YOLO model loaded successfully: %s",
                 model_source,
             )
+
+            return model
 
         except Exception as exc:
             raise PersonDetectorError(
@@ -199,10 +243,12 @@ class PersonDetector:
         - Absolute paths are used directly.
         - Relative paths containing directories are resolved from the
           project or PyInstaller bundle directory.
-        - Simple filenames are first checked in the writable user model
-          directory.
-        - If a simple filename is not stored locally, it is passed to
-          Ultralytics so the pretrained model can be downloaded.
+        - Simple filenames are looked up in the writable user model
+          directory. If the file is not there yet, its full path in that
+          directory is passed to Ultralytics, which downloads official
+          weights such as yolo11n.pt to exactly that path. Passing the
+          bare name would download into the current working directory,
+          which is C:\\Windows\\System32 when Windows starts the app.
         """
         model_value = configured_model.strip()
 
@@ -240,18 +286,19 @@ class PersonDetector:
 
             return str(bundled_path)
 
-        # A simple name such as yolo11n.pt is first searched for in the
-        # application's writable model directory.
+        # A simple name such as yolo11n.pt lives in the application's
+        # writable model directory.
         user_model_path = get_model_path(
             configured_path.name
         )
 
-        if user_model_path.is_file():
-            return str(user_model_path)
+        if not user_model_path.is_file():
+            user_model_path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
 
-        # Ultralytics recognizes official model names and downloads the
-        # corresponding weights automatically when necessary.
-        return model_value
+        return str(user_model_path)
 
     def detect(
         self,
@@ -272,6 +319,8 @@ class PersonDetector:
         self._validate_image(image)
 
         frame_height, frame_width = image.shape[:2]
+
+        self.load()
 
         if self._model is None:
             raise PersonDetectorError("YOLO model is not loaded.")
@@ -384,6 +433,7 @@ class PersonDetector:
             coordinates,
             confidences,
             class_ids,
+            strict=True,
         ):
             if class_id != self.settings.person_class_id:
                 continue

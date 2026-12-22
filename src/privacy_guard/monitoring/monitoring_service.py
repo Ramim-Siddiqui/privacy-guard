@@ -36,7 +36,6 @@ from privacy_guard.utils.paths import get_snapshots_directory
 logger = logging.getLogger(__name__)
 
 
-
 StateCallback = Callable[[MonitoringSnapshot], None]
 FrameCallback = Callable[
     [
@@ -190,7 +189,18 @@ class MonitoringService:
             self._set_status(MonitoringStatus.STARTING)
 
         try:
+            # Loading the model can take seconds (PyTorch import, first-run
+            # weight download), so it happens here in the monitoring
+            # thread rather than in the user interface.
+            self.person_detector.load()
+
+            if self._stop_event.is_set():
+                return
+
             self.camera.open()
+
+            if self._stop_event.is_set():
+                return
 
             with self._state_lock:
                 self._started_at = time.time()
@@ -201,8 +211,38 @@ class MonitoringService:
 
             logger.info("Privacy Guard monitoring started.")
 
+            failed_reads = 0
+            allowed_failures = self.settings.camera.reconnect_attempts
+
             while not self._stop_event.is_set():
-                frame = self.camera.read()
+                try:
+                    frame = self.camera.read()
+
+                except CameraError as exc:
+                    if self._stop_event.is_set():
+                        break
+
+                    # Count failures in a row, not reconnects: a camera
+                    # that reopens but never delivers images must still
+                    # end in an error the user can see.
+                    failed_reads += 1
+                    logger.warning(
+                        "Camera read failed (%s of %s): %s",
+                        failed_reads,
+                        allowed_failures + 1,
+                        exc,
+                    )
+
+                    if failed_reads <= allowed_failures:
+                        self._reconnect_camera(attempt=failed_reads)
+                        continue
+
+                    raise CameraError(
+                        "The camera stopped sending images and could "
+                        f"not be reopened: {exc}"
+                    ) from exc
+
+                failed_reads = 0
                 self._record_captured_frame()
 
                 if not self._should_process_frame(frame):
@@ -231,6 +271,33 @@ class MonitoringService:
                 self._set_status(MonitoringStatus.STOPPED)
 
             logger.info("Privacy Guard monitoring stopped.")
+
+    def _reconnect_camera(self, attempt: int) -> bool:
+        """
+        Close and reopen the camera after a failed read.
+
+        Webcams drop out when another application grabs them or the
+        computer wakes from sleep. Each attempt waits a little longer,
+        and a stop request ends the wait immediately.
+        """
+        self.camera.release()
+
+        if self._stop_event.wait(timeout=min(attempt, 3)):
+            return False
+
+        try:
+            self.camera.open()
+
+        except CameraError as exc:
+            logger.warning(
+                "Camera reconnect attempt %s failed: %s",
+                attempt,
+                exc,
+            )
+            return False
+
+        logger.info("Camera reopened on attempt %s.", attempt)
+        return True
 
     def _process_frame(self, frame: CameraFrame) -> None:
         detection = self.person_detector.detect(frame)

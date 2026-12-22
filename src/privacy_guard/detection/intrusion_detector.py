@@ -10,7 +10,6 @@ from privacy_guard.detection.person_tracker import (
     TrackingResult,
 )
 
-
 logger = logging.getLogger(__name__)
 
 

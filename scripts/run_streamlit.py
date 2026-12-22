@@ -1,8 +1,16 @@
+"""
+Open the live camera preview in the browser.
+
+Needs the preview extra: pip install -e ".[preview]"
+"""
+
 from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
+import privacy_guard.ui
 from privacy_guard.utils import get_bundle_directory
 
 
@@ -10,10 +18,7 @@ def main() -> int:
     project_root = get_bundle_directory()
 
     streamlit_app = (
-        project_root
-        / "src"
-        / "privacy_guard"
-        / "ui"
+        Path(privacy_guard.ui.__file__).resolve().parent
         / "streamlit_app.py"
     )
 

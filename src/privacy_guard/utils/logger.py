@@ -13,7 +13,6 @@ from privacy_guard.utils.paths import (
     get_log_path,
 )
 
-
 DEFAULT_LOG_FORMAT = (
     "%(asctime)s | %(levelname)-8s | "
     "%(threadName)s | %(name)s | %(message)s"
@@ -114,7 +113,9 @@ def setup_logging(
 
         privacy_logger.addHandler(file_handler)
 
-        if console:
+        # pythonw.exe and windowed builds have no console: sys.stdout is
+        # None there.
+        if console and sys.stdout is not None:
             console_handler = logging.StreamHandler(sys.stdout)
             console_handler.setLevel(normalized_level)
             console_handler.setFormatter(formatter)

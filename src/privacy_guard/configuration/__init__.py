@@ -7,6 +7,8 @@ from privacy_guard.configuration.settings import (
     Settings,
     TrackingSettings,
     load_settings,
+    save_settings,
+    settings_from_dict,
 )
 
 __all__ = [
@@ -18,4 +20,6 @@ __all__ = [
     "Settings",
     "TrackingSettings",
     "load_settings",
+    "save_settings",
+    "settings_from_dict",
 ]

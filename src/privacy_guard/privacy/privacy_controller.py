@@ -18,7 +18,6 @@ from privacy_guard.privacy.windows_desktop import (
     WindowsDesktopError,
 )
 
-
 logger = logging.getLogger(__name__)
 
 

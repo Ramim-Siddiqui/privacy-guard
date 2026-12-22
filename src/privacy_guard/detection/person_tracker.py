@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from privacy_guard.configuration.settings import TrackingSettings
@@ -11,7 +11,6 @@ from privacy_guard.detection.person_detector import (
     DetectionResult,
     PersonDetection,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +93,19 @@ class TrackedPerson:
         self.age_frames += 1
         self.missing_frames += 1
         self.status = TrackStatus.MISSING
+
+    def snapshot(self) -> TrackedPerson:
+        """
+        Return an independent copy of this track.
+
+        Tracking results are read by the user interface from another
+        thread while the tracker keeps updating its own tracks, so
+        results must never share the tracker's mutable objects.
+        """
+        return replace(
+            self,
+            previous_centers=list(self.previous_centers),
+        )
 
 
 @dataclass(slots=True, frozen=True)
@@ -220,7 +232,8 @@ class PersonTracker:
         )
 
         tracks = tuple(
-            sorted(
+            track.snapshot()
+            for track in sorted(
                 self._tracks.values(),
                 key=lambda track: track.track_id,
             )

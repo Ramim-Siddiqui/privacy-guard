@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import Any
 
-import yaml
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -13,7 +10,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -35,13 +31,12 @@ from privacy_guard.configuration import (
     TrackingSettings,
     load_settings,
 )
+from privacy_guard.configuration import save_settings as write_settings_file
 from privacy_guard.utils import (
-    ensure_runtime_directories,
     get_bundled_config_path,
     get_config_path,
     get_user_config_path,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +107,7 @@ class SettingsWindow(QDialog):
         self.config_path_label = QLabel()
         self.config_path_label.setWordWrap(True)
         self.config_path_label.setTextInteractionFlags(
-            self.config_path_label.textInteractionFlags()
+            Qt.TextInteractionFlag.TextSelectableByMouse
         )
 
         root_layout.addWidget(self.config_path_label)
@@ -370,23 +365,23 @@ class SettingsWindow(QDialog):
     def _create_application_tab(self) -> QWidget:
         page, form = self._form_page()
 
-        self.start_minimized = QCheckBox(
+        self.start_monitoring_on_launch = QCheckBox(
             "Start monitoring when the tray application opens"
         )
 
         self.start_with_windows = QCheckBox(
-            "Start Privacy Guard with Windows"
+            "Start Privacy Guard when I sign in to Windows"
         )
         self.start_with_windows.setToolTip(
-            "The setting is saved now. Windows startup registration "
-            "will be implemented by the installer/startup component."
+            "Adds Privacy Guard to your Windows startup apps. "
+            "No administrator rights are needed."
         )
 
         self.logging_enabled = QCheckBox(
             "Enable application logging"
         )
 
-        form.addRow(self.start_minimized)
+        form.addRow(self.start_monitoring_on_launch)
         form.addRow(self.start_with_windows)
         form.addRow(self.logging_enabled)
 
@@ -551,8 +546,8 @@ class SettingsWindow(QDialog):
         )
         self.play_sound.setChecked(privacy.play_sound)
 
-        self.start_minimized.setChecked(
-            application.start_minimized
+        self.start_monitoring_on_launch.setChecked(
+            application.start_monitoring_on_launch
         )
         self.start_with_windows.setChecked(
             application.start_with_windows
@@ -619,7 +614,9 @@ class SettingsWindow(QDialog):
                 play_sound=self.play_sound.isChecked(),
             ),
             application=ApplicationSettings(
-                start_minimized=self.start_minimized.isChecked(),
+                start_monitoring_on_launch=(
+                    self.start_monitoring_on_launch.isChecked()
+                ),
                 start_with_windows=(
                     self.start_with_windows.isChecked()
                 ),
@@ -630,112 +627,18 @@ class SettingsWindow(QDialog):
         settings.validate()
         return settings
 
-    @staticmethod
-    def _to_dictionary(
-        settings: Settings,
-    ) -> dict[str, Any]:
-        return {
-            "camera": {
-                "device_index": settings.camera.device_index,
-                "width": settings.camera.width,
-                "height": settings.camera.height,
-                "target_fps": settings.camera.target_fps,
-                "backend": settings.camera.backend,
-                "warmup_frames": settings.camera.warmup_frames,
-                "reconnect_attempts": (
-                    settings.camera.reconnect_attempts
-                ),
-            },
-            "detection": {
-                "model": settings.detection.model,
-                "confidence": settings.detection.confidence,
-                "person_class_id": (
-                    settings.detection.person_class_id
-                ),
-                "inference_interval": (
-                    settings.detection.inference_interval
-                ),
-            },
-            "tracking": {
-                "minimum_iou": settings.tracking.minimum_iou,
-                "maximum_center_distance": (
-                    settings.tracking.maximum_center_distance
-                ),
-                "maximum_missing_frames": (
-                    settings.tracking.maximum_missing_frames
-                ),
-                "primary_confirmation_frames": (
-                    settings.tracking.primary_confirmation_frames
-                ),
-                "primary_center_weight": (
-                    settings.tracking.primary_center_weight
-                ),
-                "primary_size_weight": (
-                    settings.tracking.primary_size_weight
-                ),
-            },
-            "intrusion": {
-                "consecutive_frames": (
-                    settings.intrusion.consecutive_frames
-                ),
-                "minimum_visible_seconds": (
-                    settings.intrusion.minimum_visible_seconds
-                ),
-                "cooldown_seconds": (
-                    settings.intrusion.cooldown_seconds
-                ),
-                "ignore_small_detections": (
-                    settings.intrusion.ignore_small_detections
-                ),
-                "minimum_box_area_ratio": (
-                    settings.intrusion.minimum_box_area_ratio
-                ),
-            },
-            "privacy": {
-                "action": settings.privacy.action,
-                "save_snapshot": settings.privacy.save_snapshot,
-                "play_sound": settings.privacy.play_sound,
-            },
-            "application": {
-                "start_minimized": (
-                    settings.application.start_minimized
-                ),
-                "start_with_windows": (
-                    settings.application.start_with_windows
-                ),
-                "logging_enabled": (
-                    settings.application.logging_enabled
-                ),
-            },
-        }
-
     def save_settings(self) -> None:
         try:
             settings = self._collect()
-            config_data = self._to_dictionary(settings)
-
-            ensure_runtime_directories()
-            destination = get_user_config_path()
-            self._write_yaml_atomically(
-                destination=destination,
-                data=config_data,
+            destination = write_settings_file(
+                settings,
+                get_user_config_path(),
             )
 
             logger.info(
                 "User settings saved: %s",
                 destination,
             )
-
-            self.settings_saved.emit(str(destination))
-
-            QMessageBox.information(
-                self,
-                "Settings saved",
-                "Settings were saved successfully.\n\n"
-                "Restart monitoring to apply all changes.",
-            )
-
-            self.accept()
 
         except Exception as exc:
             logger.exception("Could not save settings.")
@@ -745,35 +648,8 @@ class SettingsWindow(QDialog):
                 "Settings error",
                 f"Could not save settings:\n\n{exc}",
             )
+            return
 
-    @staticmethod
-    def _write_yaml_atomically(
-        destination: Path,
-        data: dict[str, Any],
-    ) -> None:
-        destination.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        temporary_path = destination.with_suffix(
-            destination.suffix + ".tmp"
-        )
-
-        try:
-            with temporary_path.open(
-                "w",
-                encoding="utf-8",
-            ) as config_file:
-                yaml.safe_dump(
-                    data,
-                    config_file,
-                    sort_keys=False,
-                    allow_unicode=True,
-                )
-
-            temporary_path.replace(destination)
-
-        finally:
-            if temporary_path.exists():
-                temporary_path.unlink()
+        # Close first: the tray then offers to restart monitoring.
+        self.accept()
+        self.settings_saved.emit(str(destination))

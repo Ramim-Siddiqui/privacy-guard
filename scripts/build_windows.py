@@ -1,3 +1,19 @@
+"""
+Build a Windows version of Privacy Guard with PyInstaller.
+
+Run from the project root after `pip install -e ".[build]"`:
+
+    python scripts/build_windows.py
+
+The output is a folder, dist/PrivacyGuard, containing PrivacyGuard.exe.
+A folder build starts much faster than a single-file build, which would
+unpack PyTorch to a temporary folder on every launch.
+
+Licensing: the build bundles Ultralytics, which is AGPL-3.0. Sharing the
+built app with other people requires following the AGPL or holding an
+Ultralytics Enterprise License.
+"""
+
 from __future__ import annotations
 
 import platform
@@ -11,9 +27,7 @@ from privacy_guard.utils import (
     get_icons_directory,
 )
 
-
 APPLICATION_NAME = "PrivacyGuard"
-ENTRY_MODULE = "privacy_guard.main"
 
 
 def main() -> int:
@@ -65,7 +79,7 @@ def main() -> int:
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onefile",
+        "--onedir",
         "--windowed",
         "--name",
         APPLICATION_NAME,
@@ -139,6 +153,7 @@ def main() -> int:
 
     executable_path = (
         distribution_directory
+        / APPLICATION_NAME
         / f"{APPLICATION_NAME}.exe"
     )
 

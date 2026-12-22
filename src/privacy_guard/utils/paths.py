@@ -4,7 +4,6 @@ import os
 import sys
 from pathlib import Path
 
-
 APPLICATION_NAME = "Privacy Guard"
 PACKAGE_NAME = "privacy_guard"
 

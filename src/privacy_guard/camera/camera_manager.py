@@ -12,7 +12,6 @@ import numpy as np
 
 from privacy_guard.configuration.settings import CameraSettings
 
-
 logger = logging.getLogger(__name__)
 
 

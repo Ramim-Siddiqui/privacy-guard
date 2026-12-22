@@ -1,3 +1,9 @@
+from privacy_guard.utils.autostart import (
+    AutostartError,
+    build_launch_command,
+    is_autostart_enabled,
+    set_autostart,
+)
 from privacy_guard.utils.logger import (
     get_logger,
     install_exception_hooks,
@@ -29,7 +35,9 @@ from privacy_guard.utils.paths import (
 
 __all__ = [
     "APPLICATION_NAME",
+    "AutostartError",
     "PACKAGE_NAME",
+    "build_launch_command",
     "describe_paths",
     "ensure_runtime_directories",
     "get_assets_directory",
@@ -48,7 +56,9 @@ __all__ = [
     "get_user_config_path",
     "get_user_data_directory",
     "install_exception_hooks",
+    "is_autostart_enabled",
     "is_frozen",
+    "set_autostart",
     "set_log_level",
     "setup_logging",
     "shutdown_logging",

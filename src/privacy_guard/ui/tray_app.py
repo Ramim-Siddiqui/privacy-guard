@@ -1,9 +1,10 @@
 from __future__ import annotations
+
 import logging
 import sys
 
-from PySide6.QtCore import QObject, QTimer, Slot
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtCore import QLockFile, QObject, QTimer, QUrl, Slot
+from PySide6.QtGui import QAction, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QMenu,
@@ -12,26 +13,33 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
+from privacy_guard import __version__
 from privacy_guard.configuration import (
     Settings,
     load_settings,
 )
-
 from privacy_guard.monitoring import (
     MonitoringService,
     MonitoringSnapshot,
     MonitoringStatus,
 )
 from privacy_guard.privacy import PrivacyActionStatus
+from privacy_guard.ui.settings_window import SettingsWindow
 from privacy_guard.utils import (
+    AutostartError,
+    ensure_runtime_directories,
+    get_config_path,
     get_icon_path,
+    get_user_data_directory,
     install_exception_hooks,
+    set_autostart,
     setup_logging,
     shutdown_logging,
 )
-from privacy_guard.ui.settings_window import SettingsWindow
+
 logger = logging.getLogger(__name__)
 
+APPLICATION_TITLE = "Privacy Guard"
 
 
 class PrivacyGuardTrayApp(QObject):
@@ -86,7 +94,7 @@ class PrivacyGuardTrayApp(QObject):
         self._build_menu()
 
         self.tray_icon.setContextMenu(self.tray_menu)
-        self.tray_icon.setToolTip("Privacy Guard — Stopped")
+        self.tray_icon.setToolTip(f"{APPLICATION_TITLE} — Stopped")
         self.tray_icon.activated.connect(
             self._on_tray_activated
         )
@@ -96,13 +104,6 @@ class PrivacyGuardTrayApp(QObject):
         self.poll_timer.timeout.connect(self._refresh_status)
 
     def _create_actions(self) -> None:
-        self.settings_action = QAction(
-            "Settings",
-            self,
-        )
-        self.settings_action.triggered.connect(
-            self.show_settings_window
-        )
         self.status_action = QAction(
             "Status: Stopped",
             self,
@@ -134,12 +135,28 @@ class PrivacyGuardTrayApp(QObject):
             self.restart_monitoring
         )
 
+        self.settings_action = QAction(
+            "Settings",
+            self,
+        )
+        self.settings_action.triggered.connect(
+            self.show_settings_window
+        )
+
         self.show_status_action = QAction(
             "Show status",
             self,
         )
         self.show_status_action.triggered.connect(
             self.show_status_dialog
+        )
+
+        self.open_data_folder_action = QAction(
+            "Open data folder",
+            self,
+        )
+        self.open_data_folder_action.triggered.connect(
+            self.open_data_folder
         )
 
         self.quit_action = QAction(
@@ -157,13 +174,11 @@ class PrivacyGuardTrayApp(QObject):
         self.tray_menu.addAction(self.start_action)
         self.tray_menu.addAction(self.pause_action)
         self.tray_menu.addAction(self.restart_action)
-        
+
         self.tray_menu.addSeparator()
         self.tray_menu.addAction(self.settings_action)
         self.tray_menu.addAction(self.show_status_action)
-        
-        self.tray_menu.addSeparator()
-        self.tray_menu.addAction(self.show_status_action)
+        self.tray_menu.addAction(self.open_data_folder_action)
 
         self.tray_menu.addSeparator()
         self.tray_menu.addAction(self.quit_action)
@@ -172,7 +187,7 @@ class PrivacyGuardTrayApp(QObject):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             QMessageBox.critical(
                 None,
-                "Privacy Guard",
+                APPLICATION_TITLE,
                 "The Windows system tray is not available.",
             )
             self.application.quit()
@@ -181,7 +196,7 @@ class PrivacyGuardTrayApp(QObject):
         self.tray_icon.show()
         self.poll_timer.start()
 
-        if self.settings.application.start_minimized:
+        if self.settings.application.start_monitoring_on_launch:
             self.start_monitoring()
         else:
             self._refresh_status()
@@ -204,14 +219,14 @@ class PrivacyGuardTrayApp(QObject):
 
             self.tray_icon.setIcon(self._active_icon)
             self.tray_icon.setToolTip(
-                "Privacy Guard — Starting"
+                f"{APPLICATION_TITLE} — Starting"
             )
 
             self.start_action.setEnabled(False)
             self.pause_action.setEnabled(True)
 
             self.tray_icon.showMessage(
-                "Privacy Guard",
+                APPLICATION_TITLE,
                 "Camera monitoring is starting.",
                 QSystemTrayIcon.MessageIcon.Information,
                 2000,
@@ -249,7 +264,7 @@ class PrivacyGuardTrayApp(QObject):
             self.service.start()
 
             self.tray_icon.showMessage(
-                "Privacy Guard",
+                APPLICATION_TITLE,
                 "Monitoring restarted.",
                 QSystemTrayIcon.MessageIcon.Information,
                 2000,
@@ -289,7 +304,9 @@ class PrivacyGuardTrayApp(QObject):
             f"Privacy actions: "
             f"{snapshot.privacy_actions}\n"
             f"Intrusion status: "
-            f"{intrusion_status}"
+            f"{intrusion_status}\n\n"
+            f"Version: {__version__}\n"
+            f"Settings file: {get_config_path()}"
         )
 
         if snapshot.last_error:
@@ -299,6 +316,15 @@ class PrivacyGuardTrayApp(QObject):
             None,
             "Privacy Guard Status",
             message,
+        )
+
+    @Slot()
+    def open_data_folder(self) -> None:
+        folder = get_user_data_directory()
+        ensure_runtime_directories()
+
+        QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(folder))
         )
 
     @Slot()
@@ -336,6 +362,16 @@ class PrivacyGuardTrayApp(QObject):
                 "Tray observed monitoring status: %s",
                 snapshot.status.value,
             )
+
+            if snapshot.status == MonitoringStatus.ERROR:
+                self.tray_icon.showMessage(
+                    "Privacy Guard stopped",
+                    (snapshot.last_error or "Monitoring failed.")
+                    + "\nChoose Start monitoring to try again.",
+                    QSystemTrayIcon.MessageIcon.Critical,
+                    8000,
+                )
+
             self._last_status = snapshot.status
 
     def _update_tray_appearance(
@@ -356,7 +392,7 @@ class PrivacyGuardTrayApp(QObject):
                 icon = self._active_icon
 
             tooltip = (
-                "Privacy Guard — Monitoring\n"
+                f"{APPLICATION_TITLE} — Monitoring\n"
                 f"People: {snapshot.visible_person_count}\n"
                 f"Primary: "
                 f"{snapshot.primary_track_id or 'Waiting'}"
@@ -372,7 +408,7 @@ class PrivacyGuardTrayApp(QObject):
 
         elif status == MonitoringStatus.STARTING:
             icon = self._active_icon
-            tooltip = "Privacy Guard — Starting"
+            tooltip = f"{APPLICATION_TITLE} — Starting"
             status_text = "Status: Starting"
 
             self.start_action.setEnabled(False)
@@ -380,7 +416,7 @@ class PrivacyGuardTrayApp(QObject):
 
         elif status == MonitoringStatus.STOPPING:
             icon = self._paused_icon
-            tooltip = "Privacy Guard — Stopping"
+            tooltip = f"{APPLICATION_TITLE} — Stopping"
             status_text = "Status: Stopping"
 
             self.start_action.setEnabled(False)
@@ -388,7 +424,7 @@ class PrivacyGuardTrayApp(QObject):
 
         elif status == MonitoringStatus.ERROR:
             icon = self._error_icon
-            tooltip = "Privacy Guard — Error"
+            tooltip = f"{APPLICATION_TITLE} — Error"
             status_text = "Status: Error"
 
             self.start_action.setEnabled(True)
@@ -396,7 +432,7 @@ class PrivacyGuardTrayApp(QObject):
 
         else:
             icon = self._paused_icon
-            tooltip = "Privacy Guard — Paused"
+            tooltip = f"{APPLICATION_TITLE} — Paused"
             status_text = "Status: Paused"
 
             self.start_action.setEnabled(True)
@@ -492,6 +528,7 @@ class PrivacyGuardTrayApp(QObject):
             title,
             details,
         )
+
     @Slot()
     def show_settings_window(self) -> None:
         if (
@@ -524,20 +561,65 @@ class PrivacyGuardTrayApp(QObject):
             config_path,
         )
 
-        answer = QMessageBox.question(
-            None,
-            "Restart monitoring",
-            "Settings were saved. Restart monitoring now?",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
+        try:
+            new_settings = load_settings()
 
-        if answer == QMessageBox.StandardButton.Yes:
-            self.settings = load_settings()
+        except Exception as exc:
+            logger.exception("Saved settings could not be loaded.")
+            self._show_error(
+                "Settings could not be applied.",
+                str(exc),
+            )
+            return
+
+        apply_autostart(new_settings)
+
+        was_running = self.service.is_running
+
+        if was_running:
+            answer = QMessageBox.question(
+                None,
+                "Restart monitoring",
+                "Settings were saved. Restart monitoring now to "
+                "use them?",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+
+            if answer != QMessageBox.StandardButton.Yes:
+                # The new settings are used the next time monitoring
+                # starts.
+                self.settings = new_settings
+                return
+
+        try:
             self.service.stop(wait=True)
+
+            if self.service.thread is not None and (
+                self.service.thread.is_alive()
+            ):
+                raise RuntimeError(
+                    "Monitoring did not stop in time. "
+                    "Try again in a few seconds."
+                )
+
+            self.settings = new_settings
             self.service = MonitoringService(self.settings)
-            self.service.start()
+
+            if was_running:
+                self.service.start()
+
+        except Exception as exc:
+            logger.exception(
+                "Could not restart monitoring with new settings."
+            )
+            self._show_error(
+                "Could not restart monitoring.",
+                str(exc),
+            )
+
+        self._refresh_status()
 
     @Slot(int)
     def _clear_settings_window(
@@ -547,9 +629,55 @@ class PrivacyGuardTrayApp(QObject):
         self.settings_window = None
 
 
+def apply_autostart(settings: Settings) -> None:
+    """Keep the Windows startup entry in step with the settings."""
+    try:
+        set_autostart(settings.application.start_with_windows)
+
+    except AutostartError:
+        logger.exception("Could not update the Windows startup entry.")
+
+
+def _acquire_single_instance_lock() -> QLockFile | None:
+    """
+    Return a held lock, or None if Privacy Guard is already running.
+
+    Two copies would compete for the camera.
+    """
+    ensure_runtime_directories()
+
+    lock = QLockFile(
+        str(get_user_data_directory() / "privacy_guard.lock")
+    )
+    lock.setStaleLockTime(0)
+
+    if not lock.tryLock(100):
+        return None
+
+    return lock
+
 
 def main() -> int:
-    settings = load_settings()
+    application = QApplication.instance() or QApplication(sys.argv)
+    application.setApplicationName(APPLICATION_TITLE)
+    application.setApplicationDisplayName(APPLICATION_TITLE)
+    application.setApplicationVersion(__version__)
+    application.setQuitOnLastWindowClosed(False)
+
+    try:
+        settings = load_settings()
+
+    except Exception as exc:
+        # There is no console in the packaged app, so the error has to
+        # be shown in a window.
+        QMessageBox.critical(
+            None,
+            APPLICATION_TITLE,
+            "Privacy Guard could not load its settings.\n\n"
+            f"{exc}\n\n"
+            "Fix or delete the settings file and start the app again.",
+        )
+        return 1
 
     setup_logging(
         enabled=settings.application.logging_enabled,
@@ -558,12 +686,25 @@ def main() -> int:
     )
     install_exception_hooks()
 
-    logger.info("Starting Privacy Guard tray application.")
+    instance_lock = _acquire_single_instance_lock()
 
-    application = QApplication(sys.argv)
-    application.setApplicationName("Privacy Guard")
-    application.setApplicationDisplayName("Privacy Guard")
-    application.setQuitOnLastWindowClosed(False)
+    if instance_lock is None:
+        logger.info("Privacy Guard is already running.")
+        QMessageBox.information(
+            None,
+            APPLICATION_TITLE,
+            "Privacy Guard is already running. "
+            "Look for its icon in the system tray.",
+        )
+        shutdown_logging()
+        return 0
+
+    logger.info(
+        "Starting Privacy Guard %s tray application.",
+        __version__,
+    )
+
+    apply_autostart(settings)
 
     tray_app = PrivacyGuardTrayApp(
         application=application,
@@ -578,6 +719,7 @@ def main() -> int:
         logger.info(
             "Privacy Guard tray application exited."
         )
+        instance_lock.unlock()
         shutdown_logging()
 
 
