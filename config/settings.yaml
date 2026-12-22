@@ -1,0 +1,39 @@
+camera:
+  device_index: 0
+  width: 640
+  height: 480
+  target_fps: 10
+  backend: "auto"
+  warmup_frames: 10
+  reconnect_attempts: 3
+
+detection:
+  model: "yolo11n.pt"
+  confidence: 0.50
+  person_class_id: 0
+  inference_interval: 2
+
+tracking:
+  minimum_iou: 0.15
+  maximum_center_distance: 0.25
+  maximum_missing_frames: 8
+  primary_confirmation_frames: 5
+  primary_center_weight: 0.40
+  primary_size_weight: 0.60
+
+intrusion:
+  consecutive_frames: 4
+  minimum_visible_seconds: 0.5
+  cooldown_seconds: 5.0
+  ignore_small_detections: true
+  minimum_box_area_ratio: 0.015
+
+privacy:
+  action: "show_desktop"
+  save_snapshot: false
+  play_sound: false
+
+application:
+  start_minimized: true
+  start_with_windows: false
+  logging_enabled: true
